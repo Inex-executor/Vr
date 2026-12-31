@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Handen VR</title>
+<meta name="claude:search" content="A phone VR game for a cardboard-style headset. The camera shows your surroundings and tracks your hands so you can smash floating balls and avoid red bombs.">
+<style>
+html,body{margin:0;height:100%;background:#061a24;color:#fff;font:18px system-ui,sans-serif;overflow:hidden}
+canvas{width:100%;height:100%;display:block}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;padding:20px;background:#061a24}
+button{font:700 22px system-ui;padding:16px 36px;border:0;border-radius:40px;background:#ffd23f;color:#061a24}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="start">
+  <h1>Handen VR</h1>
+  <p>Sla de ballen kapot met je handen. Raak de rode bommen niet.</p>
+  <button id="b">Start</button>
+  <p id="msg">Draai je telefoon dwars en zet hem daarna in de VR-bril.</p>
+</div>
+<video id="v" playsinline muted hidden></video>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script>
+const c=document.getElementById('c'),g=c.getContext('2d'),v=document.getElementById('v'),msg=document.getElementById('msg');
+const W=600,H=700; // beeld per oog
+c.width=W*2;c.height=H;
+let hands=[],balls=[],score=0,lives=3,last=0,spawn=0,hold=0,busy=false,crop;
+
+document.getElementById('b').onclick=async()=>{
+  try{
+    document.documentElement.requestFullscreen?.().then(()=>screen.orientation.lock?.('landscape')).catch(()=>{});
+    navigator.wakeLock?.request('screen').catch(()=>{});
+    msg.textContent='Camera en handherkenning laden...';
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:640,height:480},audio:false});
+    await v.play();
+    const h=new Hands({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'+f});
+    h.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:.5,minTrackingConfidence:.5});
+    h.onResults(r=>hands=r.multiHandLandmarks||[]);
+    await Promise.race([h.initialize(),new Promise((_,x)=>setTimeout(()=>x(new Error("handherkenning kan hier niet laden")),20000))]);
+    document.getElementById('start').remove();
+    const track=async()=>{
+      if(!busy){busy=true;try{await h.send({image:v})}catch(e){}busy=false}
+      requestAnimationFrame(track);
+    };
+    track();requestAnimationFrame(loop);
+  }catch(e){msg.textContent='Lukt niet: '+e.message+'. De camera of handherkenning werkt hier niet. Gebruik het bestand index.html op een eigen https-website.'}
+};
+
+// punt uit het camerabeeld naar punt in een oog
+const P=p=>({x:(p.x*v.videoWidth-crop.x)*W/crop.w,y:(p.y*v.videoHeight-crop.y)*H/crop.h});
+
+function loop(t){
+  const dt=Math.min((t-last)/1000||0,.05);last=t;
+  const s=Math.min(v.videoWidth/W,v.videoHeight/H);
+  crop={w:W*s,h:H*s,x:(v.videoWidth-W*s)/2,y:(v.videoHeight-H*s)/2};
+  const pts=hands.map(h=>h.map(P));
+  if(lives>0){
+    spawn-=dt;
+    if(spawn<0){
+      spawn=Math.max(.5,1.3-score*.02);
+      balls.push({x:80+Math.random()*(W-160),y:80+Math.random()*(H-200),z:0,bomb:Math.random()<.2,hue:Math.random()*360});
+    }
+    for(const b of balls){
+      b.z+=dt*.4;
+      const r=15+b.z*65;
+      // vingertoppen en handpalm raken, alleen als de bal dichtbij is
+      if(b.z>.45&&pts.some(h=>[4,8,9,12,16,20].some(i=>Math.hypot(h[i].x-b.x,h[i].y-b.y)<r))){
+        b.dead=true;
+        if(b.bomb){lives--;navigator.vibrate?.(200)}else{score++;navigator.vibrate?.(30)}
+      }
+      if(b.z>1.2)b.dead=true;
+    }
+    balls=balls.filter(b=>!b.dead);
+  }else{
+    hold=pts.length?hold+dt:0;
+    if(hold>2){score=0;lives=3;balls=[];hold=0}
+  }
+  draw(0,pts);draw(W,pts);
+  requestAnimationFrame(loop);
+}
+
+function draw(off,pts){
+  g.save();g.translate(off,0);g.beginPath();g.rect(0,0,W,H);g.clip();
+  g.drawImage(v,crop.x,crop.y,crop.w,crop.h,0,0,W,H);
+  for(const b of balls){
+    const r=15+b.z*65,f=g.createRadialGradient(b.x-r/3,b.y-r/3,r/10,b.x,b.y,r);
+    f.addColorStop(0,'#fff');f.addColorStop(.4,b.bomb?'#ff2b2b':`hsl(${b.hue} 90% 55%)`);f.addColorStop(1,b.bomb?'#400':`hsl(${b.hue} 90% 30%)`);
+    g.globalAlpha=b.z>.45?1:.55;g.fillStyle=f;g.beginPath();g.arc(b.x,b.y,r,0,7);g.fill();
+    g.globalAlpha=1;
+    if(b.bomb){g.fillStyle='#fff';g.font=`bold ${r}px system-ui`;g.textAlign='center';g.fillText('!',b.x,b.y+r/3)}
+  }
+  g.lineCap='round';
+  for(const h of pts){
+    // arm: van de pols weg van de vingers
+    const w=h[0],m=h[9];
+    g.strokeStyle='#00e5ff88';g.lineWidth=45;g.beginPath();g.moveTo(w.x,w.y);
+    g.lineTo(w.x+(w.x-m.x)*2.5,w.y+(w.y-m.y)*2.5);g.stroke();
+    g.strokeStyle='#00e5ff';g.lineWidth=9;
+    for(const f of [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]]){
+      g.beginPath();f.forEach(i=>g.lineTo(h[i].x,h[i].y));g.stroke();
+    }
+  }
+  g.fillStyle='#fff';g.strokeStyle='#000';g.lineWidth=5;g.textAlign='center';g.font='bold 34px system-ui';
+  const text=(s,y)=>{g.strokeText(s,W/2,y);g.fillText(s,W/2,y)};
+  text('Punten '+score+'   Levens '+lives,60);
+  if(lives<=0){text('Game over',H/2);text('Houd je hand 2 seconden in beeld',H/2+50)}
+  g.restore();
+}
+</script>
+</body>
+</html>
